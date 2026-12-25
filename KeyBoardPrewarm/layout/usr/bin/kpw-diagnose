@@ -11,7 +11,7 @@ CANDIDATE_DIRS="
 /var/mobile/Library/Logs/KeyboardPrewarm
 /tmp/KeyboardPrewarm
 "
-PREFS_FILE=/var/mobile/Library/Preferences/com.shm.keyboardprewarm.plist
+PREFS_FILE=/var/mobile/Library/Preferences/com.stobhk.keyboardprewarm.plist
 QUIET=0
 [ "${1:-}" = "-q" ] && QUIET=1
 
@@ -87,7 +87,7 @@ if [ -f "$SYSVER" ]; then
 fi
 
 if command -v dpkg >/dev/null 2>&1; then
-    echo "已装版本: $(dpkg -s com.shm.keyboardprewarm 2>/dev/null | awk '/^Version:/{print $2}')"
+    echo "已装版本: $(dpkg -s com.stobhk.keyboardprewarm 2>/dev/null | awk '/^Version:/{print $2}')"
 fi
 
 DYLIB=""

@@ -10,7 +10,7 @@
 
 extern char **environ;
 
-static NSString *const kKPWDomain = @"com.shm.keyboardprewarm";
+static NSString *const kKPWDomain = @"com.stobhk.keyboardprewarm";
 static NSString *const kKPWEnabledKey = @"Enabled";
 static NSString *const kKPWKeyboardKey = @"KeyboardBundleID";
 static NSString *const kKPWResultKey = @"LastPreheatResult";
@@ -129,7 +129,7 @@ NSString *_Nullable KPWLoggedLogPath(void)
 
 static NSString *KPWPrefsPlistPath(NSString *root)
 {
-    return [root stringByAppendingPathComponent:@"Library/Preferences/com.shm.keyboardprewarm.plist"];
+    return [root stringByAppendingPathComponent:@"Library/Preferences/com.stobhk.keyboardprewarm.plist"];
 }
 
 static id _Nullable KPWReadPref(NSString *key)
@@ -150,7 +150,7 @@ static void KPWWritePref(NSString *key, id _Nullable value)
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)kKPWDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kKPWDomain);
     CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
-                                         CFSTR("com.shm.keyboardprewarm/changed"), NULL, NULL, true);
+                                         CFSTR("com.stobhk.keyboardprewarm/changed"), NULL, NULL, true);
 }
 
 BOOL KPWPreheatEnabled(void)
