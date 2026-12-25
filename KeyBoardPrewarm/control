@@ -1,0 +1,9 @@
+Package: com.shm.keyboardprewarm
+Name: KeyboardPrewarm
+Version: 1.0.13
+Architecture: iphoneos-arm64
+Description: 注销/重启 SpringBoard 后自动预热所选第三方输入法（iOS 15+，rootless / roothide 双包）
+Maintainer: shm
+Author: shm
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader

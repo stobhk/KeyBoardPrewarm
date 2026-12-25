@@ -1,0 +1,266 @@
+#!/bin/sh
+# KeyboardPrewarm 设备端诊断脚本
+# 用法（设备上，root 或 mobile 均可）：
+#   kpw-diagnose            # 结论 + 明细
+#   kpw-diagnose -q         # 只看结论
+# 数据全部来自 tweak 真实预热时写下的记录，不做推断。
+
+# tweak 会按顺序探测可写目录，这里用同样的顺序查找
+CANDIDATE_DIRS="
+/var/mobile/Library/KeyboardPrewarm
+/var/mobile/Library/Logs/KeyboardPrewarm
+/tmp/KeyboardPrewarm
+"
+PREFS_FILE=/var/mobile/Library/Preferences/com.shm.keyboardprewarm.plist
+QUIET=0
+[ "${1:-}" = "-q" ] && QUIET=1
+
+section() { [ "$QUIET" = "1" ] || printf '\n---- %s ----\n' "$1"; }
+say() { [ "$QUIET" = "1" ] || printf '%s\n' "$*"; }
+
+# 按候选顺序找第一个存在的文件
+find_first() {
+    for dir in $CANDIDATE_DIRS; do
+        if [ -f "$dir/$1" ]; then
+            printf '%s\n' "$dir/$1"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 从 last-result.txt 读取 key=value
+kv() {
+    [ -n "$RESULT_FILE" ] && [ -f "$RESULT_FILE" ] || return 1
+    awk -F= -v key="$1" '$1==key {sub(/^[^=]*=/,""); print; exit}' "$RESULT_FILE"
+}
+
+plist_value() {
+    if command -v plutil >/dev/null 2>&1; then
+        _pv=$(plutil -extract "$2" raw -o - "$1" 2>/dev/null) && [ -n "$_pv" ] && {
+            printf '%s\n' "$_pv"
+            return 0
+        }
+    fi
+    # 兼容 XML plist（设备上的 Info.plist 多为二进制，需要上面的 plutil）
+    grep -A1 "<key>$2</key>" "$1" 2>/dev/null \
+        | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p' | head -1
+}
+
+NOT_FOUND_HINT=0
+
+# 偏好里记着 tweak 实际写日志的路径（只由 SpringBoard 进程写入）
+LOGGED_PATH=$(plist_value "$PREFS_FILE" LogFile 2>/dev/null)
+# 没有 plutil 时，二进制 plist 里的路径是明文 ASCII，直接抠出来
+if [ -z "$LOGGED_PATH" ] && [ -f "$PREFS_FILE" ]; then
+    LOGGED_PATH=$(LC_ALL=C grep -ao '/[^[:cntrl:]"<>]*/kpw\.log' "$PREFS_FILE" 2>/dev/null | head -1)
+fi
+if [ -n "$LOGGED_PATH" ]; then
+    CANDIDATE_DIRS="$CANDIDATE_DIRS
+$(dirname "$LOGGED_PATH")"
+fi
+
+# SpringBoard 被沙盒限制写公共目录时，日志会落在它自己的容器里，这里把找到的容器目录也加进候选
+for d in /var/mobile/Containers/Data/Application/*/Library/Caches/KeyboardPrewarm; do
+    [ -d "$d" ] && CANDIDATE_DIRS="$CANDIDATE_DIRS
+$d"
+done
+
+LOG_FILE=$(find_first kpw.log) || NOT_FOUND_HINT=1
+RESULT_FILE=$(find_first last-result.txt) || NOT_FOUND_HINT=1
+
+printf '== KeyboardPrewarm 诊断 %s ==\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+
+# ---------------------------------------------------------------- 环境
+section '环境'
+if [ -d /var/jb ]; then
+    JBROOT=/var/jb
+    echo "越狱布局: rootless (/var/jb)"
+else
+    JBROOT=""
+    echo "越狱布局: roothide / 非 rootless"
+fi
+
+SYSVER=/System/Library/CoreServices/SystemVersion.plist
+if [ -f "$SYSVER" ]; then
+    echo "系统版本: $(plist_value "$SYSVER" ProductVersion) ($(plist_value "$SYSVER" ProductBuildVersion))"
+fi
+
+if command -v dpkg >/dev/null 2>&1; then
+    echo "已装版本: $(dpkg -s com.shm.keyboardprewarm 2>/dev/null | awk '/^Version:/{print $2}')"
+fi
+
+DYLIB=""
+FILTER=""
+for p in "$JBROOT/Library/MobileSubstrate/DynamicLibraries/KeyboardPrewarm.dylib" \
+         /Library/MobileSubstrate/DynamicLibraries/KeyboardPrewarm.dylib; do
+    [ -f "$p" ] && DYLIB="$p" && break
+done
+for p in "$JBROOT/Library/MobileSubstrate/DynamicLibraries/KeyboardPrewarm.plist" \
+         /Library/MobileSubstrate/DynamicLibraries/KeyboardPrewarm.plist; do
+    [ -f "$p" ] && FILTER="$p" && break
+done
+if [ -n "$DYLIB" ]; then
+    echo "注入库: $DYLIB"
+else
+    echo "注入库: 未找到（tweak 没装上或布局不符）"
+fi
+if [ -n "$FILTER" ]; then
+    echo "注入过滤器: $FILTER"
+else
+    echo "注入过滤器: 未找到（没有它 SpringBoard 不会加载 tweak）"
+fi
+
+PROCS=$(ps -A -o pid,comm 2>/dev/null)
+[ -z "$PROCS" ] && PROCS=$(ps ax 2>/dev/null)
+if [ -n "$PROCS" ]; then
+    if printf '%s\n' "$PROCS" | grep -q 'SpringBoard'; then
+        echo "SpringBoard: 运行中"
+    else
+        echo "SpringBoard: 未在进程列表中找到"
+    fi
+else
+    echo "SpringBoard: 无法读取进程列表（缺少 ps）"
+fi
+
+# ---------------------------------------------------------------- 偏好
+section '偏好设置'
+if [ -f "$PREFS_FILE" ]; then
+    echo "偏好文件: $PREFS_FILE"
+    if command -v plutil >/dev/null 2>&1; then
+        plutil -p "$PREFS_FILE" 2>/dev/null | sed 's/^/  /'
+    fi
+else
+    echo "偏好文件不存在: ${PREFS_FILE}（说明还没在设置里改过任何开关）"
+fi
+
+# ---------------------------------------------------------------- 预热记录
+section '最近一次真实预热记录'
+if [ -n "$RESULT_FILE" ]; then
+    echo "来源: $RESULT_FILE"
+    sed 's/^/  /' "$RESULT_FILE"
+else
+    echo "  读不到文本快照（候选目录里都没有 last-result.txt）"
+    if [ -f "$PREFS_FILE" ]; then
+        echo "  偏好文件存在：预热记录可能在里面，但设备没有 plutil 时脚本无法解析二进制 plist"
+        echo "  → 这种情况请以设置页「实际预热状态」显示为准"
+    fi
+fi
+
+BOOT_LINE=$( [ -n "$LOG_FILE" ] && grep -a '\[ctor\]' "$LOG_FILE" 2>/dev/null | tail -1 )
+BEGIN_LINE=$( [ -n "$LOG_FILE" ] && grep -a '\[begin\]' "$LOG_FILE" 2>/dev/null | tail -1 )
+MODE_LINE=$( [ -n "$LOG_FILE" ] && grep -a '\[mode\]' "$LOG_FILE" 2>/dev/null | tail -1 )
+EVIDENCE_LINE=$( [ -n "$LOG_FILE" ] && grep -a '\[evidence\]' "$LOG_FILE" 2>/dev/null | tail -1 )
+
+SELECTED=$(kv bundle 2>/dev/null)
+[ -z "$SELECTED" ] && SELECTED=$(printf '%s\n' "$BOOT_LINE" | sed -n 's/.*selected=\([^ ]*\).*/\1/p')
+
+section '目标键盘扩展（当前进程状态）'
+if [ -z "$SELECTED" ] || [ "$SELECTED" = "(nil)" ]; then
+    echo "  未取到目标键盘 bundle id（未选择输入法，或 tweak 还没跑过）"
+else
+    echo "  bundle id: $SELECTED"
+    APPEX=""
+    for d in /var/containers/Bundle/Application/*/*.app/PlugIns/*.appex; do
+        [ -d "$d" ] || continue
+        if grep -q "$SELECTED" "$d/Info.plist" 2>/dev/null; then
+            APPEX="$d"
+            break
+        fi
+    done
+    if [ -n "$APPEX" ]; then
+        echo "  扩展路径: $APPEX"
+        EXEC=$(plist_value "$APPEX/Info.plist" CFBundleExecutable)
+        # 二进制 plist 且没有 plutil 时，退回用 appex 目录名（通常与可执行文件同名）
+        [ -z "$EXEC" ] && EXEC=$(basename "$APPEX" .appex)
+        echo "  可执行文件: ${EXEC:-未知}"
+        if [ -n "$PROCS" ] && [ -n "$EXEC" ]; then
+            if printf '%s\n' "$PROCS" | grep -q "$EXEC"; then
+                echo "  进程状态: 已拉起（找到包含 $EXEC 的进程）"
+            elif printf '%s\n' "$PROCS" | grep -q "$SELECTED"; then
+                echo "  进程状态: 已拉起（找到包含 bundle id 的进程）"
+            else
+                echo "  进程状态: 未发现（此刻扩展没在跑；预热当时是否拉起见记录里的 extensionRunning）"
+            fi
+        fi
+    else
+        echo "  未在 /var/containers/Bundle/Application 下找到该键盘扩展"
+    fi
+fi
+
+# ---------------------------------------------------------------- 结论
+section '结论（卡在哪一步）'
+if [ -z "$LOG_FILE" ]; then
+    echo "  ✗ 当前身份读不到任何日志文件"
+    echo "    偏好里记录的日志路径: ${LOGGED_PATH:-（没有记录，说明 tweak 还没在 SpringBoard 里写过日志）}"
+    echo "    候选目录检查:"
+    for dir in $CANDIDATE_DIRS; do
+        # 候选列表里可能有重复（偏好记录的路径通常与第一个候选相同）
+        if printf '%s\n' "$_seen" | grep -qxF "$dir"; then continue; fi
+        _seen="$_seen
+$dir"
+        if [ ! -d "$dir" ]; then
+            echo "      ${dir}（不存在）"
+        elif [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
+            echo "      ${dir}（存在但当前用户无权限读取）"
+        else
+            echo "      ${dir}（存在，内容: $(ls -A "$dir" 2>/dev/null | tr '\n' ' ')）"
+        fi
+    done
+    if [ "$(id -u 2>/dev/null)" != "0" ]; then
+        echo "    当前 uid=$(id -u)：非 root shell 通常读不到 SpringBoard 容器和部分系统目录"
+        echo "    → 换 root 身份再跑本脚本，或用 Filza 直接打开上面记录的路径"
+    fi
+    echo "    → 若设置页已显示「成功」，说明预热本身没问题，只是脚本这份身份拿不到文件"
+else
+    echo "  日志: $LOG_FILE"
+    if [ -z "$BEGIN_LINE" ]; then
+        echo "  ✗ 日志里没有 [begin]，预热从未开始"
+        echo "    → 看上面的 [ctor] 行：开关关闭 / 未选择输入法 / tweak 未注入"
+    else
+        printf '  本次开始: %s\n' "$BEGIN_LINE"
+    fi
+
+    NO_SCENE=$(grep -ac '无前台场景' "$LOG_FILE" 2>/dev/null)
+    if [ "${NO_SCENE:-0}" -gt 0 ] 2>/dev/null; then
+        echo "  ! 日志中出现 $NO_SCENE 次「无前台场景」，预热可能卡在等场景"
+    fi
+
+    if [ -n "$RESULT_FILE" ]; then
+        SUCCESS=$(kv success)
+        if [ "$SUCCESS" = "1" ]; then
+            echo "  ✓ 预热成功（扩展已拉起，或输入模式已切换且键盘已弹出）"
+        elif [ "$SUCCESS" = "0" ]; then
+            echo "  ✗ 预热失败，按证据拆解："
+            [ "$(kv modeSwitched)" = "0" ] && \
+                echo "    · 输入模式没切到目标键盘（[mode] 行对比切换前后值；KPWForceInputMode 可能失效）"
+            [ "$(kv keyboardShown)" = "0" ] && \
+                echo "    · 键盘没有真的弹出（[window] 行看 becomeFirstResponder；[keyboard] 行缺失说明没收到弹出通知）"
+            [ "$(kv extensionRunning)" = "0" ] && \
+                echo "    · 没检测到键盘扩展进程（目标 appex 当时没被拉起）"
+        else
+            echo "  ? 结果里没有 success 字段，记录格式异常"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------- 原始日志
+if [ "$QUIET" = "1" ]; then
+    exit 0
+fi
+
+section '关键日志行'
+[ -n "$BOOT_LINE" ] && echo "  [ctor]     $BOOT_LINE"
+[ -n "$BEGIN_LINE" ] && echo "  [begin]    $BEGIN_LINE"
+[ -n "$MODE_LINE" ] && echo "  [mode]     $MODE_LINE"
+[ -n "$EVIDENCE_LINE" ] && echo "  [evidence] $EVIDENCE_LINE"
+
+section '完整日志（最后 40 行）'
+if [ -n "$LOG_FILE" ]; then
+    echo "  $LOG_FILE"
+    tail -40 "$LOG_FILE" | sed 's/^/  /'
+else
+    echo "  （无）"
+fi
+
+printf '\n提示：改完开关或换输入法后需要注销一次，再看本脚本。\n'
