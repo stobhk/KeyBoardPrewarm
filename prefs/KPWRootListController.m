@@ -36,8 +36,9 @@ static NSString *KPWPreheatDetailText(NSDictionary *result)
     if (!name.length) name = bundleID.length ? bundleID : @"未知输入法";
 
     NSDate *time = [result[@"Time"] isKindOfClass:[NSDate class]] ? result[@"Time"] : nil;
+    NSString *note = [result[@"Note"] isKindOfClass:[NSString class]] ? result[@"Note"] : nil;
 
-    return [NSString stringWithFormat:
+    NSMutableString *text = [NSMutableString stringWithFormat:
         @"输入法：%@\n时间：%@\n输入模式：%@　键盘：%@　扩展进程：%@\n日志：%@\n"
          "（记录来自上次真实预热；开关关闭或未选择输入法时不会刷新）",
         name,
@@ -46,6 +47,11 @@ static NSString *KPWPreheatDetailText(NSDictionary *result)
         [result[@"KeyboardShown"] boolValue] ? @"已弹出" : @"未弹出",
         [result[@"ExtensionRunning"] boolValue] ? @"已拉起" : @"未检测到",
         logPath];
+
+    if (![result[@"Success"] boolValue] && note.length) {
+        [text insertString:[NSString stringWithFormat:@"原因：%@\n", note] atIndex:0];
+    }
+    return text;
 }
 
 @implementation KPWRootListController

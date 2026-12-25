@@ -34,11 +34,11 @@ FOUNDATION_EXPORT BOOL KPWIsProcessRunning(NSString *name);
 
 /// 记录一次真实预热结果：inputMode 预热后的输入模式 identifier，
 /// modeSwitched 是否切到目标输入模式，keyboardShown 键盘是否真的弹出，
-/// extensionRunning 目标键盘扩展进程是否被拉起。
+/// extensionRunning 目标键盘扩展进程是否被拉起，note 给设置页看的失败原因。
 /// 成功 = extensionRunning || (modeSwitched && keyboardShown)
 FOUNDATION_EXPORT void KPWRecordPreheatResult(NSString *bundleID, NSString *_Nullable inputMode,
                                               BOOL modeSwitched, BOOL keyboardShown,
-                                              BOOL extensionRunning);
+                                              BOOL extensionRunning, NSString *_Nullable note);
 
 /// 读取上次真实预热记录（由 tweak 预热时写入），没有记录返回 nil
 FOUNDATION_EXPORT NSDictionary *_Nullable KPWLastPreheatResult(void);

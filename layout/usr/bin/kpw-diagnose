@@ -238,6 +238,8 @@ else
                 echo "    · 键盘没有真的弹出（[window] 行看 becomeFirstResponder；[keyboard] 行缺失说明没收到弹出通知）"
             [ "$(kv extensionRunning)" = "0" ] && \
                 echo "    · 没检测到键盘扩展进程（目标 appex 当时没被拉起）"
+            NOTE=$(kv note)
+            [ -n "$NOTE" ] && [ "$NOTE" != "(nil)" ] && echo "    → $NOTE"
         else
             echo "  ? 结果里没有 success 字段，记录格式异常"
         fi

@@ -5,14 +5,30 @@
 // 1.2s 时若键盘还没出现再要一次，KPWPreheatHoldTime 秒采集证据并收起
 static const NSTimeInterval kKPWFocusDelay = 0.2;
 static const NSTimeInterval kKPWRetryTime = 1.2;
+// 一整轮预热没把扩展拉起来就整轮重来：刚注销完系统常常还没准备好键盘，第一轮白跑很常见
+static const NSInteger kKPWMaxAttempts = 3;
 
 @interface KPWPreheat : NSObject
 @property (nonatomic, strong) UIWindow *prewarmWindow;
 @property (nonatomic, strong) UITextField *prewarmField;
 @property (nonatomic, assign) NSInteger retries;
+@property (nonatomic, assign) NSInteger attempts;
 + (instancetype)shared;
 - (void)schedule;
 @end
+
+// SpringBoard 自己的窗口，它们的场景一定挂在真实显示器上
+static NSArray<UIWindow *> *KPWApplicationWindows(void)
+{
+    UIApplication *application = UIApplication.sharedApplication;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSArray<UIWindow *> *windows = application.windows;
+    if (windows.count) return windows;
+    UIWindow *keyWindow = application.keyWindow;
+#pragma clang diagnostic pop
+    return keyWindow ? @[keyWindow] : @[];
+}
 
 @implementation KPWPreheat
 
@@ -33,18 +49,27 @@ static const NSTimeInterval kKPWRetryTime = 1.2;
     });
 }
 
-- (UIWindowScene *)activeScene
+// 取一个真能显示窗口的场景：窗口所在场景优先，其次才是 connectedScenes。
+// 不能只认 UISceneActivationStateForegroundActive——SpringBoard 的场景一般不是这个状态，
+// 只按它筛会一直拿不到场景，一轮预热都没跑就被记成失败。
+- (UIWindowScene *)usableScene
 {
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] &&
-            scene.activationState == UISceneActivationStateForegroundActive) {
-            return (UIWindowScene *)scene;
-        }
+    UIWindowScene *fallback = nil;
+    for (UIWindow *window in KPWApplicationWindows()) {
+        UIWindowScene *scene = window.windowScene;
+        if (![scene isKindOfClass:[UIWindowScene class]] || !scene.screen) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive) return scene;
+        if (!fallback) fallback = scene;
     }
-    return nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]] || !((UIWindowScene *)scene).screen) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive) return (UIWindowScene *)scene;
+        if (!fallback) fallback = (UIWindowScene *)scene;
+    }
+    return fallback;
 }
 
-// 日志用：当前所有场景及激活状态
+// 日志用：窗口数 + 所有场景及激活状态
 - (NSString *)sceneSummary
 {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -52,7 +77,9 @@ static const NSTimeInterval kKPWRetryTime = 1.2;
         [parts addObject:[NSString stringWithFormat:@"%@(state=%ld)",
                           NSStringFromClass(scene.class), (long)scene.activationState]];
     }
-    return parts.count ? [parts componentsJoinedByString:@", "] : @"无";
+    return [NSString stringWithFormat:@"窗口=%lu 场景=%@",
+            (unsigned long)KPWApplicationWindows().count,
+            parts.count ? [parts componentsJoinedByString:@", "] : @"无"];
 }
 
 - (void)begin
@@ -61,8 +88,8 @@ static const NSTimeInterval kKPWRetryTime = 1.2;
 
     BOOL enabled = KPWPreheatEnabled();
     NSString *bundleID = KPWSelectedKeyboardBundleID();
-    KPWLog(@"[begin] retry=%ld enabled=%d selected=%@ scenes=%@",
-           (long)self.retries, enabled, bundleID ?: @"(nil)", [self sceneSummary]);
+    KPWLog(@"[begin] retry=%ld attempt=%ld enabled=%d selected=%@ %@",
+           (long)self.retries, (long)self.attempts, enabled, bundleID ?: @"(nil)", [self sceneSummary]);
 
     if (!enabled) {
         KPWLog(@"[begin] 开关关闭，本次不预热");
@@ -73,21 +100,27 @@ static const NSTimeInterval kKPWRetryTime = 1.2;
         return;
     }
 
-    UIWindowScene *scene = [self activeScene];
+    UIWindowScene *scene = [self usableScene];
     if (!scene) {
         if (self.retries++ < KPWPreheatMaxSceneRetries) {
-            KPWLog(@"[begin] 没有前台活跃场景，1s 后重试（%ld/%ld）",
+            KPWLog(@"[begin] 没有可用的窗口场景，1s 后重试（%ld/%ld）",
                    (long)self.retries, (long)KPWPreheatMaxSceneRetries);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{ [self begin]; });
         } else {
             // 一直没拿到可用场景，预热实际没跑起来
-            KPWLog(@"[begin] 重试 %ld 次仍无前台场景，预热未执行", (long)KPWPreheatMaxSceneRetries);
-            KPWRecordPreheatResult(bundleID, KPWCurrentInputModeIdentifier(), NO, NO, NO);
+            KPWLog(@"[begin] 重试 %ld 次仍无可用场景，预热未执行", (long)KPWPreheatMaxSceneRetries);
+            KPWRecordPreheatResult(bundleID, KPWCurrentInputModeIdentifier(), NO, NO, NO,
+                                   @"拿不到可用的窗口场景，预热没有执行");
         }
         return;
     }
 
+    [self runInScene:scene bundleID:bundleID];
+}
+
+- (void)runInScene:(UIWindowScene *)scene bundleID:(NSString *)bundleID
+{
     // 真实结果的三项证据：输入模式是否切到目标键盘、键盘是否真的弹出、扩展进程是否被拉起
     __block BOOL keyboardShown = NO;
     id keyboardObserver =
@@ -178,16 +211,24 @@ static const NSTimeInterval kKPWRetryTime = 1.2;
                keyboardShown, inputMode ?: @"(nil)", executable ?: @"(nil)", extensionRunning);
 
         [[NSNotificationCenter defaultCenter] removeObserver:keyboardObserver];
-        KPWRecordPreheatResult(bundleID, inputMode, modeSwitched, keyboardShown, extensionRunning);
-
         [field resignFirstResponder];
         window.hidden = YES;
-        // 稍后再释放，尽量让扩展进程留在内存里
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            self.prewarmWindow = nil;
-            self.prewarmField = nil;
-        });
+        self.prewarmWindow = nil;
+        self.prewarmField = nil;
+
+        // 扩展没被拉起说明这一轮白跑，整轮重来（重新取场景、重新切输入模式）
+        if (!extensionRunning && ++self.attempts < kKPWMaxAttempts) {
+            KPWLog(@"[attempt] 第 %ld 轮没拉起键盘扩展，1s 后整轮重试", (long)self.attempts);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ [self begin]; });
+            return;
+        }
+
+        NSString *note = extensionRunning ? @"键盘扩展进程已拉起"
+                       : (modeSwitched ? (keyboardShown ? @"键盘已弹出但扩展进程没检测到"
+                                                       : @"输入模式已切换，但键盘没有弹出")
+                                       : @"输入模式没切到所选输入法（确认它在系统设置-键盘里已启用）");
+        KPWRecordPreheatResult(bundleID, inputMode, modeSwitched, keyboardShown, extensionRunning, note);
     });
 }
 

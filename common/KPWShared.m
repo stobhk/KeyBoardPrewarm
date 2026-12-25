@@ -178,7 +178,7 @@ void KPWSetSelectedKeyboardBundleID(NSString *_Nullable bundleID)
 #pragma mark - 预热结果记录
 
 void KPWRecordPreheatResult(NSString *bundleID, NSString *_Nullable inputMode, BOOL modeSwitched,
-                            BOOL keyboardShown, BOOL extensionRunning)
+                            BOOL keyboardShown, BOOL extensionRunning, NSString *_Nullable note)
 {
     if (!bundleID.length) return;
 
@@ -194,6 +194,7 @@ void KPWRecordPreheatResult(NSString *bundleID, NSString *_Nullable inputMode, B
         @"KeyboardShown": @(keyboardShown),
         @"ExtensionRunning": @(extensionRunning),
         @"Success": @(success),
+        @"Note": note.length ? note : @"",
     };
     KPWWritePref(kKPWResultKey, result);
 
@@ -213,18 +214,19 @@ void KPWRecordPreheatResult(NSString *bundleID, NSString *_Nullable inputMode, B
          "modeSwitched=%d\n"
          "keyboardShown=%d\n"
          "extensionRunning=%d\n"
-         "success=%d\n",
+         "success=%d\n"
+         "note=%@\n",
         [formatter stringFromDate:now], bundleID, inputMode.length ? inputMode : @"(nil)",
-        modeSwitched, keyboardShown, extensionRunning, success];
+        modeSwitched, keyboardShown, extensionRunning, success, note.length ? note : @"(nil)"];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:KPWDataDirectory() withIntermediateDirectories:YES attributes:nil error:NULL];
     [text writeToFile:KPWResultFilePath() atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 
     KPWLog(@"[result] success=%d modeSwitched=%d keyboardShown=%d extensionRunning=%d "
-            "bundle=%@ inputMode=%@",
+            "bundle=%@ inputMode=%@ note=%@",
            success, modeSwitched, keyboardShown, extensionRunning, bundleID,
-           inputMode.length ? inputMode : @"(nil)");
+           inputMode.length ? inputMode : @"(nil)", note.length ? note : @"(nil)");
 }
 
 
